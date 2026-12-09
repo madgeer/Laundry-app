@@ -1,0 +1,15 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Google Apps Script CLI (clasp) local config
+.clasp.json
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+node_modules/
+
+doc/

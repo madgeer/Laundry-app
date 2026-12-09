@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title><?= shopName ?></title>
+  <!-- Midtrans Snap.js Sandbox -->
+  <script
+    type="text/javascript"
+    src="https://app.sandbox.midtrans.com/snap/snap.js"
+    data-client-key="<?= clientKey ?>">
+  </script>
+  <?!= include('styles'); ?>
+</head>
+<body>
+  <!-- LOGIN SCREEN (Tampil sebelum kasir masuk) -->
+  <section id="loginScreen" class="login-screen">
+    <div class="login-card">
+      <div class="login-title"><?= shopName ?></div>
+      <div class="login-sub">Masuk Kasir untuk mencatat cucian</div>
+
+      <div id="loginError" class="login-error"></div>
+
+      <form id="loginForm" onsubmit="handleLogin(event)">
+        <div class="form-group">
+          <label for="loginUsername">Username</label>
+          <input type="text" id="loginUsername" placeholder="Contoh: kasir" autocomplete="username" required />
+        </div>
+        <div class="form-group">
+          <label for="loginPassword">PIN / Password</label>
+          <div class="password-wrap">
+            <input type="password" id="loginPassword" placeholder="Masukkan PIN atau password" autocomplete="current-password" required />
+            <button type="button" id="btnTogglePass" class="toggle-pass-btn" onclick="togglePasswordVisibility()">Lihat</button>
+          </div>
+        </div>
+        <button type="submit" id="btnLoginSubmit" class="btn btn-primary">
+          Masuk
+        </button>
+      </form>
+    </div>
+  </section>
+
+  <!-- APP SHELL (Tersembunyi sampai login berhasil) -->
+  <div id="appShell" style="display:none;">
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <div class="brand-title"><?= shopName ?></div>
+        <div class="brand-sub" id="pageSubtitle">Catat Cucian Baru</div>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-secondary btn-inline" onclick="loadDashboard(true)">
+          Segarkan
+        </button>
+        <button type="button" class="btn btn-danger-outline btn-inline" onclick="handleLogout()">
+          Keluar
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="app-container">
+    <!-- TAB 1: KASIR (CATAT CUCIAN BARU) -->
+    <section id="tab-pos" class="tab-panel active">
+      <div class="card">
+        <form id="orderForm" onsubmit="handleCreateOrder(event)">
+          <!-- Pelanggan (Form Input Cari/Ketik) -->
+          <div class="form-group">
+            <div class="label-row">
+              <label for="orderCustomerSearch">1. Cari / Pilih Pelanggan</label>
+              <button type="button" class="btn btn-link btn-inline" onclick="openCustomerModal()">
+                + Pelanggan Baru
+              </button>
+            </div>
+            <div class="customer-picker" id="orderPicker">
+              <input type="hidden" id="orderCustomer" required />
+              <div class="picker-input-wrap">
+                <input
+                  type="text"
+                  id="orderCustomerSearch"
+                  placeholder="Ketik nama atau nomor HP..."
+                  autocomplete="off"
+                  onfocus="openCustomerPicker()"
+                  oninput="filterCustomerPicker()"
+                />
+                <button type="button" id="orderCustomerClear" class="picker-clear-btn" aria-label="Hapus pilihan" onclick="clearCustomerPicker()">×</button>
+              </div>
+              <div id="orderCustomerList" class="picker-list"></div>
+            </div>
+          </div>
+
+          <!-- Layanan -->
+          <div class="form-group">
+            <label for="orderService">2. Jenis Layanan</label>
+            <select id="orderService" required onchange="updateOrderSummary()"></select>
+          </div>
+
+          <!-- Berat dengan tombol - / + besar -->
+          <div class="form-group">
+            <label for="orderWeight">3. Berat Cucian (Kg)</label>
+            <div class="stepper">
+              <button type="button" class="stepper-btn" aria-label="Kurangi berat" onclick="stepWeight(-0.5)">−</button>
+              <input type="number" id="orderWeight" min="0.5" step="0.5" value="2" required oninput="updateOrderSummary()" />
+              <button type="button" class="stepper-btn" aria-label="Tambah berat" onclick="stepWeight(0.5)">+</button>
+            </div>
+          </div>
+
+          <!-- Total Harga -->
+          <div class="total-box">
+            <div class="total-box-label">Total Biaya (Rp)</div>
+            <input type="number" id="orderTotal" min="1000" step="500" required oninput="updateSubmitButtonText()" />
+          </div>
+
+          <!-- 2 Metode Pembayaran (Cash & Cashless) -->
+          <div class="form-group">
+            <label>4. Metode Pembayaran</label>
+            <div class="method-list">
+              <label class="method-option selected" id="card-Cash" onclick="selectPaymentMethod('Cash')">
+                <input type="radio" name="paymentMethod" value="Cash" checked />
+                <div>
+                  <div class="method-name">Tunai (Cash)</div>
+                  <div class="method-desc">Bayar uang tunai langsung lunas</div>
+                </div>
+              </label>
+
+              <label class="method-option" id="card-Midtrans" onclick="selectPaymentMethod('Midtrans')">
+                <input type="radio" name="paymentMethod" value="Midtrans" />
+                <div>
+                  <div class="method-name">Cashless (QRIS / VA / E-Wallet)</div>
+                  <div class="method-desc">Bayar via Midtrans, status lunas otomatis</div>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <button type="submit" id="btnSubmitOrder" class="btn btn-primary">
+            Simpan &amp; Bayar
+          </button>
+        </form>
+      </div>
+    </section>
+
+    <!-- TAB 2: DAFTAR PESANAN -->
+    <section id="tab-orders" class="tab-panel">
+      <div class="filter-stack">
+        <input type="search" id="filterOrderSearch" placeholder="Cari nama pelanggan atau nomor nota..." oninput="renderOrdersList()" />
+        <div class="filter-chips">
+          <button type="button" class="chip active" data-status="" onclick="setOrderStatusFilter(this, '')">Semua</button>
+          <button type="button" class="chip" data-status="Paid" onclick="setOrderStatusFilter(this, 'Paid')">Lunas</button>
+          <button type="button" class="chip" data-status="Pending" onclick="setOrderStatusFilter(this, 'Pending')">Menunggu</button>
+          <button type="button" class="chip" data-status="Done" onclick="setOrderStatusFilter(this, 'Done')">Selesai (Done)</button>
+          <button type="button" class="chip" data-status="Taken" onclick="setOrderStatusFilter(this, 'Taken')">Diambil (Taken)</button>
+        </div>
+      </div>
+
+      <div id="ordersList" class="list-stack"></div>
+    </section>
+
+    <!-- TAB 3: DAFTAR PELANGGAN -->
+    <section id="tab-customers" class="tab-panel">
+      <div class="filter-stack">
+        <button type="button" class="btn btn-primary" onclick="openCustomerModal()">
+          + Tambah Pelanggan Baru
+        </button>
+        <input type="search" id="filterCustomerSearch" placeholder="Cari nama atau nomor HP pelanggan..." oninput="renderCustomersList()" />
+      </div>
+      <div id="customersList" class="list-stack"></div>
+    </section>
+
+    <!-- TAB 4: LAPORAN & LOG WEBHOOK -->
+    <section id="tab-more" class="tab-panel">
+      <div class="section-heading">Ringkasan Usaha</div>
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Total Pelanggan</div>
+          <div class="kpi-value" id="kpiCustomers">0</div>
+          <div class="kpi-sub">Terdaftar</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Cucian Lunas</div>
+          <div class="kpi-value" id="kpiPaidOrders">0</div>
+          <div class="kpi-sub" id="kpiPaidRevenue">Rp 0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Menunggu Bayar</div>
+          <div class="kpi-value" id="kpiPendingOrders">0</div>
+          <div class="kpi-sub">Via Cashless</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Siap Diambil (Done)</div>
+          <div class="kpi-value" id="kpiDoneOrders">0</div>
+          <div class="kpi-sub">Belum diambil</div>
+        </div>
+      </div>
+
+      <div class="section-heading" style="margin-top: 8px;">Log Pembayaran Midtrans (Webhook)</div>
+      <div id="webhooksList" class="list-stack"></div>
+    </section>
+  </main>
+
+  <!-- Bottom Navigation Bar (4 big thumb-friendly buttons) -->
+  <nav class="bottom-nav" aria-label="Menu Utama">
+    <div class="bottom-nav-inner">
+      <button type="button" class="nav-btn active" data-tab="tab-pos" data-title="Catat Cucian Baru">
+        <svg fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
+        <span>Kasir</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="tab-orders" data-title="Daftar Cucian">
+        <svg fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6M7 4h10a2 2 0 012 2v12a2 2 0 01-2 2H7a2 2 0 01-2-2V6a2 2 0 012-2z"/></svg>
+        <span>Pesanan</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="tab-customers" data-title="Daftar Pelanggan">
+        <svg fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z"/></svg>
+        <span>Pelanggan</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="tab-more" data-title="Laporan & Log">
+        <svg fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z"/></svg>
+        <span>Laporan</span>
+      </button>
+    </div>
+  </nav>
+  </div><!-- /#appShell -->
+
+  <!-- Modal Tambah Pelanggan Baru (Quick Add tanpa pindah halaman) -->
+  <div id="customerModal" class="modal-backdrop" onclick="if(event.target===this) closeCustomerModal()">
+    <div class="modal-box">
+      <div class="modal-header">
+        <span>Tambah Pelanggan Baru</span>
+        <button type="button" class="btn btn-secondary btn-inline" onclick="closeCustomerModal()">Tutup</button>
+      </div>
+      <div class="modal-body">
+        <form id="customerForm" onsubmit="handleCreateCustomer(event)">
+          <div class="form-group">
+            <label for="custName">Nama Pelanggan</label>
+            <input type="text" id="custName" placeholder="Contoh: Ibu Siti" required />
+          </div>
+          <div class="form-group">
+            <label for="custPhone">Nomor HP / WhatsApp</label>
+            <input type="tel" id="custPhone" placeholder="081234567890" required />
+          </div>
+          <div class="form-group">
+            <label for="custEmail">Email (untuk kirim nota &amp; info selesai)</label>
+            <input type="email" id="custEmail" placeholder="siti@gmail.com" required />
+          </div>
+          <button type="submit" id="btnCreateCustomer" class="btn btn-primary">
+            Simpan Pelanggan
+          </button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Detail JSON Webhook -->
+  <div id="jsonModal" class="modal-backdrop" onclick="if(event.target===this) closeJsonModal()">
+    <div class="modal-box">
+      <div class="modal-header">
+        <span id="jsonModalTitle">Detail Data Webhook</span>
+        <button type="button" class="btn btn-secondary btn-inline" onclick="closeJsonModal()">Tutup</button>
+      </div>
+      <div class="modal-body">
+        <pre id="jsonModalContent"></pre>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <?!= include('script'); ?>
+</body>
+</html>

@@ -1,0 +1,683 @@
+<script>
+  const AUTH_STORAGE_KEY = 'laundry_cashier_token';
+
+  const STATE = {
+    services: [],
+    laundryStatuses: ['Antrian', 'Dicuci', 'Setrika', 'Done', 'Taken'],
+    customers: [],
+    orders: [],
+    webhookLogs: [],
+    selectedPaymentMethod: 'Cash',
+    orderStatusFilter: ''
+  };
+
+  // --- Auth Helpers ---
+  function getAuthToken() {
+    try {
+      return localStorage.getItem(AUTH_STORAGE_KEY) || '';
+    } catch (e) {
+      return window.__memAuthToken || '';
+    }
+  }
+
+  function setAuthToken(token) {
+    window.__memAuthToken = token;
+    try {
+      localStorage.setItem(AUTH_STORAGE_KEY, token);
+    } catch (e) {}
+  }
+
+  function clearAuthToken() {
+    window.__memAuthToken = '';
+    try {
+      localStorage.removeItem(AUTH_STORAGE_KEY);
+    } catch (e) {}
+  }
+
+  function showLoginScreen(errorMsg = '') {
+    document.getElementById('appShell').style.display = 'none';
+    document.getElementById('loginScreen').style.display = 'flex';
+    const errEl = document.getElementById('loginError');
+    if (errorMsg) {
+      errEl.textContent = errorMsg;
+      errEl.classList.add('show');
+    } else {
+      errEl.textContent = '';
+      errEl.classList.remove('show');
+    }
+  }
+
+  function showAppShell() {
+    document.getElementById('loginScreen').style.display = 'none';
+    document.getElementById('appShell').style.display = 'block';
+  }
+
+  function togglePasswordVisibility() {
+    const input = document.getElementById('loginPassword');
+    const btn = document.getElementById('btnTogglePass');
+    const isHidden = input.type === 'password';
+    input.type = isHidden ? 'text' : 'password';
+    btn.textContent = isHidden ? 'Tutup' : 'Lihat';
+  }
+
+  function handleLogin(e) {
+    e.preventDefault();
+    const username = document.getElementById('loginUsername').value.trim();
+    const password = document.getElementById('loginPassword').value.trim();
+    const errEl = document.getElementById('loginError');
+    const btn = document.getElementById('btnLoginSubmit');
+
+    errEl.classList.remove('show');
+    btn.disabled = true;
+    btn.textContent = 'Memeriksa...';
+
+    google.script.run
+      .withSuccessHandler((res) => {
+        btn.disabled = false;
+        btn.textContent = 'Masuk';
+        if (!res || !res.success || !res.token) {
+          showLoginScreen((res && res.message) ? res.message : 'Username atau PIN salah.');
+          return;
+        }
+        setAuthToken(res.token);
+        document.getElementById('loginForm').reset();
+        showAppShell();
+        showToast(res.message || 'Berhasil masuk.', 'success');
+        loadDashboard(false);
+      })
+      .withFailureHandler((err) => {
+        btn.disabled = false;
+        btn.textContent = 'Masuk';
+        showLoginScreen('Gagal terhubung: ' + (err.message || err));
+      })
+      .loginCashier(username, password);
+  }
+
+  function handleLogout() {
+    if (!confirm('Yakin ingin keluar dari aplikasi kasir?')) return;
+    const token = getAuthToken();
+    clearAuthToken();
+    showLoginScreen('');
+    showToast('Anda sudah keluar.', 'info');
+    if (token && typeof google !== 'undefined' && google.script && google.script.run) {
+      google.script.run.logoutCashier(token);
+    }
+  }
+
+  function handleUnauthorized(msg) {
+    clearAuthToken();
+    showLoginScreen(msg || 'Sesi habis. Silakan masuk kembali.');
+  }
+
+  // --- Bottom Navigation ---
+  document.querySelectorAll('.nav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      switchTab(btn.dataset.tab, btn.dataset.title);
+    });
+  });
+
+  function switchTab(tabId, title) {
+    document.querySelectorAll('.nav-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === tabId);
+    });
+    document.querySelectorAll('.tab-panel').forEach((p) => {
+      p.classList.toggle('active', p.id === tabId);
+    });
+    if (title) {
+      document.getElementById('pageSubtitle').textContent = title;
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  // --- Formatting Helpers ---
+  function formatRupiah(num) {
+    const val = Number(num) || 0;
+    return 'Rp ' + val.toLocaleString('id-ID');
+  }
+
+  function escapeHtml(str) {
+    return String(str === null || str === undefined ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function showToast(msg, type = 'info') {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.className = 'show ' + type;
+    clearTimeout(window.__toastTimer);
+    window.__toastTimer = setTimeout(() => { el.className = ''; }, 4200);
+  }
+
+  function getCustomerById(id) {
+    return STATE.customers.find((c) => String(c.Customer_ID) === String(id));
+  }
+
+  function getCustomerName(id) {
+    const c = getCustomerById(id);
+    return c ? c.Name : id;
+  }
+
+  // --- Load Data from GAS Backend ---
+  function loadDashboard(notify = false, autoSelectCustomerId = null, silentAuthCheck = false) {
+    const token = getAuthToken();
+    if (!token) {
+      showLoginScreen('');
+      return;
+    }
+    if (typeof google === 'undefined' || !google.script || !google.script.run) {
+      showToast('Buka aplikasi ini lewat alamat Web App Google Apps Script.', 'error');
+      return;
+    }
+    google.script.run
+      .withSuccessHandler((rawRes) => {
+        let res = rawRes;
+        if (typeof rawRes === 'string') {
+          try {
+            res = JSON.parse(rawRes);
+          } catch (e) {
+            showToast('Gagal membaca data dari server.', 'error');
+            return;
+          }
+        }
+        if (res && res.unauthorized) {
+          handleUnauthorized(silentAuthCheck ? '' : res.message);
+          return;
+        }
+        if (!res || !res.success) {
+          showToast((res && res.message) ? res.message : 'Gagal memuat data dashboard.', 'error');
+          return;
+        }
+        showAppShell();
+        STATE.services = res.services || [];
+        if (Array.isArray(res.laundryStatuses) && res.laundryStatuses.length) {
+          STATE.laundryStatuses = res.laundryStatuses;
+        }
+        STATE.customers = res.customers || [];
+        STATE.orders = res.orders || [];
+        STATE.webhookLogs = res.webhookLogs || [];
+
+        renderKPIs();
+        populateServicesAndPicker(autoSelectCustomerId);
+        renderOrdersList();
+        renderCustomersList();
+        renderWebhooksList();
+        updateOrderSummary();
+
+        if (notify) showToast('Data sudah diperbarui.', 'success');
+      })
+      .withFailureHandler((err) => {
+        showToast('Error: ' + (err.message || err), 'error');
+      })
+      .getDashboardData(token);
+  }
+
+  // --- Render KPIs ---
+  function renderKPIs() {
+    const paidOrders = STATE.orders.filter((o) => o.Payment_Status === 'Paid');
+    const pendingOrders = STATE.orders.filter((o) => o.Payment_Status === 'Pending');
+    const doneOrders = STATE.orders.filter((o) => o.Laundry_Status === 'Done');
+    const paidRevenue = paidOrders.reduce((acc, o) => acc + (Number(o.Total_Price) || 0), 0);
+
+    document.getElementById('kpiCustomers').textContent = STATE.customers.length;
+    document.getElementById('kpiPaidOrders').textContent = paidOrders.length;
+    document.getElementById('kpiPaidRevenue').textContent = formatRupiah(paidRevenue);
+    document.getElementById('kpiPendingOrders').textContent = pendingOrders.length;
+    document.getElementById('kpiDoneOrders').textContent = doneOrders.length;
+  }
+
+  // --- Customer Search Picker (Form Input Pengganti Dropdown) ---
+  function getPickerEls() {
+    return {
+      hidden: document.getElementById('orderCustomer'),
+      input: document.getElementById('orderCustomerSearch'),
+      clear: document.getElementById('orderCustomerClear'),
+      list: document.getElementById('orderCustomerList')
+    };
+  }
+
+  function openCustomerPicker() {
+    const els = getPickerEls();
+    renderCustomerPickerList(els.input.value);
+    els.list.classList.add('open');
+  }
+
+  function closeCustomerPicker() {
+    const els = getPickerEls();
+    if (els.list) els.list.classList.remove('open');
+  }
+
+  function filterCustomerPicker() {
+    const els = getPickerEls();
+    els.hidden.value = '';
+    els.clear.classList.toggle('show', els.input.value.trim() !== '');
+    renderCustomerPickerList(els.input.value);
+    els.list.classList.add('open');
+  }
+
+  function renderCustomerPickerList(query) {
+    const els = getPickerEls();
+    const q = String(query || '').trim().toLowerCase();
+    const matches = STATE.customers.filter((c) => {
+      if (!q) return true;
+      return (
+        String(c.Name).toLowerCase().includes(q) ||
+        String(c.Phone).toLowerCase().includes(q) ||
+        String(c.Customer_ID).toLowerCase().includes(q)
+      );
+    }).slice(0, 12);
+
+    if (!matches.length) {
+      const safeQuery = escapeHtml(String(query || '').trim());
+      const label = safeQuery
+        ? `+ Daftarkan "${safeQuery}" sebagai Pelanggan Baru`
+        : '+ Tambah Pelanggan Baru';
+      els.list.innerHTML = `<button type="button" class="picker-add-btn" onclick="openCustomerModal('${safeQuery.replace(/'/g, "\\'")}')">${label}</button>`;
+      return;
+    }
+
+    els.list.innerHTML = matches.map((c) => `
+      <button type="button" class="picker-item" onclick="selectCustomerFromPicker('${escapeHtml(c.Customer_ID)}')">
+        <div>
+          <div class="picker-item-name">${escapeHtml(c.Name)}</div>
+          <div class="picker-item-meta">${escapeHtml(c.Phone)} • ${escapeHtml(c.Email)}</div>
+        </div>
+      </button>
+    `).join('');
+  }
+
+  function selectCustomerFromPicker(customerId) {
+    const cust = getCustomerById(customerId);
+    const els = getPickerEls();
+    if (!cust) return;
+    els.hidden.value = cust.Customer_ID;
+    els.input.value = `${cust.Name} (${cust.Phone})`;
+    els.clear.classList.add('show');
+    closeCustomerPicker();
+  }
+
+  function clearCustomerPicker() {
+    const els = getPickerEls();
+    els.hidden.value = '';
+    els.input.value = '';
+    els.clear.classList.remove('show');
+    els.input.focus();
+    renderCustomerPickerList('');
+    els.list.classList.add('open');
+  }
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#orderPicker')) closeCustomerPicker();
+  });
+
+  function populateServicesAndPicker(autoSelectCustomerId = null) {
+    const els = getPickerEls();
+    const targetId = autoSelectCustomerId || els.hidden.value;
+    if (targetId) {
+      const cust = getCustomerById(targetId);
+      if (cust) {
+        els.hidden.value = cust.Customer_ID;
+        els.input.value = `${cust.Name} (${cust.Phone})`;
+        els.clear.classList.add('show');
+      }
+    }
+
+    const svcSelect = document.getElementById('orderService');
+    if (svcSelect.options.length === 0 && STATE.services.length) {
+      svcSelect.innerHTML = STATE.services.map((s) =>
+        `<option value="${escapeHtml(s.name)}" data-price="${s.pricePerKg}">${escapeHtml(s.name)} — ${formatRupiah(s.pricePerKg)}/kg</option>`
+      ).join('');
+    }
+  }
+
+  // --- Weight Stepper ---
+  function stepWeight(delta) {
+    const input = document.getElementById('orderWeight');
+    const current = parseFloat(input.value) || 0;
+    const next = Math.max(0.5, Math.round((current + delta) * 10) / 10);
+    input.value = next;
+    updateOrderSummary();
+  }
+
+  // --- Order Form Logic ---
+  function selectPaymentMethod(method) {
+    STATE.selectedPaymentMethod = method;
+    ['Cash', 'Midtrans'].forEach((m) => {
+      const card = document.getElementById('card-' + m);
+      if (!card) return;
+      card.classList.toggle('selected', m === method);
+      card.querySelector('input').checked = (m === method);
+    });
+    updateSubmitButtonText();
+  }
+
+  function updateOrderSummary() {
+    const svcSelect = document.getElementById('orderService');
+    const selectedOpt = svcSelect.options[svcSelect.selectedIndex];
+    const pricePerKg = selectedOpt ? Number(selectedOpt.dataset.price || 0) : 0;
+    const weight = parseFloat(document.getElementById('orderWeight').value) || 0;
+    const calculated = Math.round(pricePerKg * weight);
+
+    document.getElementById('orderTotal').value = calculated > 0 ? calculated : '';
+    updateSubmitButtonText();
+  }
+
+  function updateSubmitButtonText() {
+    const total = Number(document.getElementById('orderTotal').value) || 0;
+    const btn = document.getElementById('btnSubmitOrder');
+    const label = STATE.selectedPaymentMethod === 'Midtrans'
+      ? 'Bayar Cashless (Midtrans)'
+      : 'Simpan & Bayar Tunai';
+    btn.textContent = label + (total > 0 ? ' — ' + formatRupiah(total) : '');
+  }
+
+  function handleCreateOrder(e) {
+    e.preventDefault();
+    const customerId = document.getElementById('orderCustomer').value;
+    const serviceType = document.getElementById('orderService').value;
+    const weightKg = parseFloat(document.getElementById('orderWeight').value);
+    const totalPrice = Number(document.getElementById('orderTotal').value);
+    const paymentMethod = STATE.selectedPaymentMethod;
+
+    if (!customerId) {
+      showToast('Silakan cari dan pilih pelanggan dulu.', 'error');
+      document.getElementById('orderCustomerSearch').focus();
+      return;
+    }
+
+    const btn = document.getElementById('btnSubmitOrder');
+    btn.disabled = true;
+    btn.textContent = 'Sedang memproses...';
+
+    google.script.run
+      .withSuccessHandler((res) => {
+        btn.disabled = false;
+        updateSubmitButtonText();
+        if (res && res.unauthorized) {
+          handleUnauthorized(res.message);
+          return;
+        }
+        if (!res || !res.success) {
+          showToast(res ? res.message : 'Transaksi gagal.', 'error');
+          return;
+        }
+
+        if (res.paymentMethod === 'Midtrans' && res.snapToken) {
+          openSnapPopup(res.snapToken, res.orderId);
+        } else {
+          showToast(res.message, 'success');
+          loadDashboard(false);
+        }
+      })
+      .withFailureHandler((err) => {
+        btn.disabled = false;
+        updateSubmitButtonText();
+        showToast('Error: ' + (err.message || err), 'error');
+      })
+      .createOrder({ customerId, serviceType, weightKg, totalPrice, paymentMethod }, getAuthToken());
+  }
+
+  // --- Midtrans Snap Popup ---
+  function openSnapPopup(snapToken, txId) {
+    if (typeof window.snap === 'undefined') {
+      showToast('Layar pembayaran Midtrans gagal dibuka. Coba segarkan halaman.', 'error');
+      return;
+    }
+    window.snap.pay(snapToken, {
+      onSuccess: function () {
+        showToast('Pembayaran berhasil! Status lunas otomatis sedang diperbarui...', 'success');
+        setTimeout(() => loadDashboard(false), 2500);
+      },
+      onPending: function () {
+        showToast('Menunggu pembayaran untuk ' + txId + '.', 'info');
+        loadDashboard(false);
+      },
+      onError: function () {
+        showToast('Pembayaran gagal diproses.', 'error');
+        loadDashboard(false);
+      },
+      onClose: function () {
+        showToast('Layar pembayaran ditutup.', 'info');
+        loadDashboard(false);
+      }
+    });
+  }
+
+  // --- Quick Add Customer Modal ---
+  function openCustomerModal(prefillName = '') {
+    closeCustomerPicker();
+    const nameInput = document.getElementById('custName');
+    if (prefillName) {
+      nameInput.value = prefillName;
+    }
+    document.getElementById('customerModal').classList.add('open');
+    setTimeout(() => nameInput.focus(), 100);
+  }
+
+  function closeCustomerModal() {
+    document.getElementById('customerModal').classList.remove('open');
+  }
+
+  function handleCreateCustomer(e) {
+    e.preventDefault();
+    const name = document.getElementById('custName').value.trim();
+    const phone = document.getElementById('custPhone').value.trim();
+    const email = document.getElementById('custEmail').value.trim();
+
+    const btn = document.getElementById('btnCreateCustomer');
+    btn.disabled = true;
+    btn.textContent = 'Menyimpan...';
+
+    google.script.run
+      .withSuccessHandler((res) => {
+        btn.disabled = false;
+        btn.textContent = 'Simpan Pelanggan';
+        if (res && res.unauthorized) {
+          closeCustomerModal();
+          handleUnauthorized(res.message);
+          return;
+        }
+        if (!res || !res.success) {
+          showToast(res ? res.message : 'Gagal menambah pelanggan.', 'error');
+          return;
+        }
+        showToast(res.message, 'success');
+        document.getElementById('customerForm').reset();
+        closeCustomerModal();
+        const newId = res.customer ? res.customer.Customer_ID : null;
+        loadDashboard(false, newId);
+      })
+      .withFailureHandler((err) => {
+        btn.disabled = false;
+        btn.textContent = 'Simpan Pelanggan';
+        showToast('Error: ' + (err.message || err), 'error');
+      })
+      .createCustomer({ name, phone, email }, getAuthToken());
+  }
+
+  // --- Status Badge ---
+  function statusBadge(val, customLabel = null) {
+    const s = String(val || '').toLowerCase();
+    let cls = 'badge-info';
+    if (['paid', 'settlement', 'done', 'true'].includes(s)) cls = 'badge-paid';
+    else if (s === 'pending') cls = 'badge-pending';
+    else if (['failed', 'false'].includes(s)) cls = 'badge-failed';
+    return `<span class="badge ${cls}">${escapeHtml(customLabel || val)}</span>`;
+  }
+
+  function paymentStatusLabel(status) {
+    if (status === 'Paid') return 'Lunas';
+    if (status === 'Pending') return 'Menunggu';
+    if (status === 'Failed') return 'Gagal';
+    return status;
+  }
+
+  function laundryStatusLabel(status) {
+    if (status === 'Done') return 'Done (Selesai)';
+    if (status === 'Taken') return 'Taken (Diambil)';
+    return status;
+  }
+
+  // --- Orders List (Mobile Cards) ---
+  function setOrderStatusFilter(el, status) {
+    STATE.orderStatusFilter = status;
+    document.querySelectorAll('.filter-chips .chip').forEach((c) => {
+      c.classList.toggle('active', c === el);
+    });
+    renderOrdersList();
+  }
+
+  function renderOrdersList() {
+    const q = (document.getElementById('filterOrderSearch').value || '').toLowerCase();
+    const st = STATE.orderStatusFilter;
+    const filtered = STATE.orders.filter((o) => {
+      const matchStatus =
+        !st ||
+        o.Payment_Status === st ||
+        o.Laundry_Status === st;
+      const matchQuery = !q ||
+        String(o.Order_ID).toLowerCase().includes(q) ||
+        getCustomerName(o.Customer_ID).toLowerCase().includes(q) ||
+        String(o.Service_Type).toLowerCase().includes(q);
+      return matchStatus && matchQuery;
+    });
+
+    const container = document.getElementById('ordersList');
+    if (!filtered.length) {
+      container.innerHTML = '<div class="empty-state">Belum ada pesanan cucian.</div>';
+      return;
+    }
+
+    container.innerHTML = filtered.map((o) => {
+      const opts = STATE.laundryStatuses.map((ls) =>
+        `<option value="${ls}" ${o.Laundry_Status === ls ? 'selected' : ''}>${laundryStatusLabel(ls)}</option>`
+      ).join('');
+
+      let quickActionBtn = '';
+      if (o.Laundry_Status !== 'Done' && o.Laundry_Status !== 'Taken') {
+        quickActionBtn = `<button type="button" class="btn btn-success btn-inline" style="flex:1;" onclick="changeLaundryStatus('${escapeHtml(o.Order_ID)}', 'Done')">Tandai Selesai (Done)</button>`;
+      } else if (o.Laundry_Status === 'Done') {
+        quickActionBtn = `<button type="button" class="btn btn-primary btn-inline" style="flex:1;" onclick="changeLaundryStatus('${escapeHtml(o.Order_ID)}', 'Taken')">Tandai Diambil (Taken)</button>`;
+      }
+
+      const methodLabel = o.Payment_Method === 'Midtrans' ? 'Cashless' : o.Payment_Method;
+
+      return `
+        <article class="item-card">
+          <div class="item-top">
+            <div>
+              <div class="item-name">${escapeHtml(getCustomerName(o.Customer_ID))}</div>
+              <div class="item-meta">${escapeHtml(o.Order_ID)} • ${escapeHtml(o.Created_At)}</div>
+            </div>
+            ${statusBadge(o.Payment_Status, paymentStatusLabel(o.Payment_Status))}
+          </div>
+          <div class="item-meta">${escapeHtml(o.Service_Type)} • <strong>${escapeHtml(o.Weight_Kg)} Kg</strong></div>
+          <div class="item-price">${formatRupiah(o.Total_Price)} <span style="font-size:0.9rem;font-weight:500;color:var(--text-secondary);">(${escapeHtml(methodLabel)})</span></div>
+          <div class="item-footer">
+            <label for="st-${escapeHtml(o.Order_ID)}">Status Cucian:</label>
+            <select id="st-${escapeHtml(o.Order_ID)}" onchange="changeLaundryStatus('${escapeHtml(o.Order_ID)}', this.value)">
+              ${opts}
+            </select>
+          </div>
+          ${quickActionBtn ? `<div class="quick-action-row">${quickActionBtn}</div>` : ''}
+        </article>
+      `;
+    }).join('');
+  }
+
+  function changeLaundryStatus(orderId, newStatus) {
+    google.script.run
+      .withSuccessHandler((res) => {
+        if (res && res.unauthorized) {
+          handleUnauthorized(res.message);
+          return;
+        }
+        if (res && res.success) {
+          showToast(res.message, 'success');
+          loadDashboard(false);
+        } else {
+          showToast(res ? res.message : 'Gagal mengubah status.', 'error');
+        }
+      })
+      .withFailureHandler((err) => showToast('Error: ' + (err.message || err), 'error'))
+      .updateLaundryStatus(orderId, newStatus, getAuthToken());
+  }
+
+  // --- Customers List (Mobile Cards) ---
+  function renderCustomersList() {
+    const q = (document.getElementById('filterCustomerSearch').value || '').toLowerCase();
+    const filtered = STATE.customers.filter((c) => {
+      if (!q) return true;
+      return (
+        String(c.Name).toLowerCase().includes(q) ||
+        String(c.Phone).toLowerCase().includes(q) ||
+        String(c.Email).toLowerCase().includes(q) ||
+        String(c.Customer_ID).toLowerCase().includes(q)
+      );
+    });
+
+    const container = document.getElementById('customersList');
+    if (!filtered.length) {
+      container.innerHTML = '<div class="empty-state">Belum ada pelanggan yang cocok.</div>';
+      return;
+    }
+    container.innerHTML = filtered.map((c) => `
+      <article class="item-card">
+        <div class="item-name">${escapeHtml(c.Name)}</div>
+        <div class="item-meta">${escapeHtml(c.Phone)} • ${escapeHtml(c.Email)}</div>
+        <div class="item-meta">ID: ${escapeHtml(c.Customer_ID)}</div>
+      </article>
+    `).join('');
+  }
+
+  // --- Webhook Logs List (Mobile Cards) ---
+  function renderWebhooksList() {
+    const container = document.getElementById('webhooksList');
+    if (!STATE.webhookLogs.length) {
+      container.innerHTML = '<div class="empty-state">Belum ada log webhook Midtrans.</div>';
+      return;
+    }
+    container.innerHTML = STATE.webhookLogs.map((w, idx) => `
+      <article class="item-card">
+        <div class="item-top">
+          <div>
+            <div class="item-name">${escapeHtml(w.Order_ID || '-')}</div>
+            <div class="item-meta">${escapeHtml(w.Timestamp)}</div>
+          </div>
+          ${statusBadge(String(w.Signature_Valid), String(w.Signature_Valid).toUpperCase() === 'TRUE' ? 'Valid (200)' : 'Ditolak (' + w.HTTP_Response_Code + ')')}
+        </div>
+        <div class="item-meta">Status: <strong>${escapeHtml(w.Transaction_Status)}</strong> • ${escapeHtml(w.Payment_Type || '-')} • ${formatRupiah(w.Gross_Amount)}</div>
+        <div style="margin-top:10px;">
+          <button type="button" class="btn btn-secondary btn-inline" onclick="openJsonModal(${idx})">Lihat Data JSON</button>
+        </div>
+      </article>
+    `).join('');
+  }
+
+  function openJsonModal(idx) {
+    const log = STATE.webhookLogs[idx];
+    if (!log) return;
+    document.getElementById('jsonModalTitle').textContent = `Data Webhook (${log.Log_ID})`;
+    let formatted = log.Raw_Payload_JSON || '{}';
+    try {
+      formatted = JSON.stringify(JSON.parse(formatted), null, 2);
+    } catch (e) {}
+    document.getElementById('jsonModalContent').textContent = formatted;
+    document.getElementById('jsonModal').classList.add('open');
+  }
+
+  function closeJsonModal() {
+    document.getElementById('jsonModal').classList.remove('open');
+  }
+
+  // Init: cek sesi yang tersimpan di server, atau tampilkan layar login
+  window.addEventListener('DOMContentLoaded', () => {
+    if (getAuthToken()) {
+      loadDashboard(false, null, true);
+    } else {
+      showLoginScreen('');
+    }
+  });
+</script>
